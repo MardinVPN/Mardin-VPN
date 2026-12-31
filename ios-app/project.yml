@@ -1,0 +1,62 @@
+# XcodeGen spec — generate the Xcode project with:  xcodegen generate
+# (brew install xcodegen). The generated Mardin.xcodeproj is not committed
+# by hand; regenerate it whenever this file changes.
+name: Mardin
+options:
+  bundleIdPrefix: ir.mardin
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # TODO(owner): set your Apple Developer Team ID here (10 characters),
+    # or pick the team in Xcode > Signing & Capabilities for both targets.
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Mardin:
+    type: application
+    platform: iOS
+    sources:
+      - Mardin
+      - Shared
+    dependencies:
+      - target: PacketTunnel
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ir.mardin.vpn
+        INFOPLIST_FILE: Mardin/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Mardin/Mardin.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+  PacketTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - PacketTunnel
+      - Shared
+    dependencies:
+      # Built by scripts/build-libbox.sh (needs macOS + Xcode + Go).
+      # If this file is missing, the build fails with "Libbox not found" —
+      # that is expected until the script has been run once.
+      - framework: Frameworks/Libbox.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ir.mardin.vpn.PacketTunnel
+        INFOPLIST_FILE: PacketTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: PacketTunnel/PacketTunnel.entitlements
+        SKIP_INSTALL: true
+schemes:
+  Mardin:
+    build:
+      targets:
+        Mardin: all
+    run:
+      config: Debug
+    archive:
+      config: Release

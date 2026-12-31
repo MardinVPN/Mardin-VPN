@@ -1,0 +1,31 @@
+# Build output
+**/build/
+.gradle/
+.kotlin/
+local.properties
+*.apk
+*.aab
+*.idsig
+*.aar
+*.zip
+*.exe
+*.dll
+*.syso
+
+# Signing / secrets — never commit these
+*.keystore
+*.jks
+*.pem
+*.key
+.env
+.env.*
+*secret*
+
+# Local packaging
+windows-app/pkg/
+
+# OS / editor
+.DS_Store
+.idea/
+*.iml
+.vscode/

@@ -1,0 +1,146 @@
+# Build Mardin for iOS on a GitHub macOS runner.
+# NOTE: GitHub only runs workflows from the REPOSITORY ROOT .github/workflows.
+# If ios-app lives inside the mardin-vpn repo, copy this file to
+# <repo-root>/.github/workflows/ios.yml and adjust the paths below
+# (they assume the repo root is this ios-app folder; prefix with ios-app/
+# otherwise).
+#
+# Two modes:
+#  1. Unsigned compile check (default, no secrets needed): proves the
+#     Swift code + libbox compile. The .app CANNOT be installed on a
+#     real iPhone without signing.
+#  2. Signed TestFlight build: set repository variable IOS_SIGN=true and
+#     add the secrets listed at the bottom. Requires the paid Apple
+#     Developer Program ($99/year).
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "**.swift"
+      - "project.yml"
+      - ".github/workflows/ios.yml"
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app || sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Install tools (Go, XcodeGen)
+        run: |
+          brew install go xcodegen
+          go version
+
+      - name: Build Libbox.xcframework (sing-box core)
+        run: ./scripts/build-libbox.sh v1.14.7
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Unsigned compile check (no Apple account needed)
+        if: vars.IOS_SIGN != 'true'
+        run: |
+          xcodebuild -project Mardin.xcodeproj -scheme Mardin \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      # ---- Signed archive + TestFlight (only with IOS_SIGN=true) ----
+      - name: Import signing certificate
+        if: vars.IOS_SIGN == 'true'
+        env:
+          CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+        run: |
+          echo "$CERT_P12_BASE64" | base64 --decode > /tmp/cert.p12
+          security create-keychain -p actions build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p actions build.keychain
+          security import /tmp/cert.p12 -k build.keychain \
+            -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: \
+            -s -k actions build.keychain
+
+      - name: Install provisioning profiles
+        if: vars.IOS_SIGN == 'true'
+        env:
+          APP_PROFILE: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
+          TUNNEL_PROFILE: ${{ secrets.IOS_TUNNEL_PROFILE_BASE64 }}
+        run: |
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "$APP_PROFILE" | base64 --decode \
+            > ~/Library/MobileDevice/Provisioning\ Profiles/app.mobileprovision
+          echo "$TUNNEL_PROFILE" | base64 --decode \
+            > ~/Library/MobileDevice/Provisioning\ Profiles/tunnel.mobileprovision
+
+      - name: Archive (signed)
+        if: vars.IOS_SIGN == 'true'
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcodebuild -project Mardin.xcodeproj -scheme Mardin \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -archivePath build/Mardin.xcarchive \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            archive
+
+      - name: Export IPA
+        if: vars.IOS_SIGN == 'true'
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cat > /tmp/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key><dict>
+              <key>ir.mardin.vpn</key><string>Mardin App</string>
+              <key>ir.mardin.vpn.PacketTunnel</key><string>Mardin Tunnel</string>
+            </dict>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath build/Mardin.xcarchive \
+            -exportOptionsPlist /tmp/ExportOptions.plist \
+            -exportPath build/export
+
+      - name: Upload IPA artifact
+        if: vars.IOS_SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mardin-ipa
+          path: build/export/*.ipa
+
+      # Optional: upload straight to TestFlight with an App Store
+      # Connect API key (secrets ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8).
+      - name: Upload to TestFlight
+        if: vars.IOS_SIGN == 'true' && vars.IOS_TESTFLIGHT == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "$ASC_KEY_P8" | base64 --decode \
+            > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
+          xcrun altool --upload-app -f build/export/Mardin.ipa -t ios \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+# Secrets needed for signed mode (Settings > Secrets and variables > Actions):
+#   APPLE_TEAM_ID                  10-char Team ID from developer.apple.com
+#   IOS_DIST_CERT_P12_BASE64       Apple Distribution certificate (.p12, base64)
+#   IOS_DIST_CERT_PASSWORD         password of that .p12
+#   IOS_APP_PROFILE_BASE64         App Store profile for ir.mardin.vpn
+#   IOS_TUNNEL_PROFILE_BASE64      App Store profile for ir.mardin.vpn.PacketTunnel
+#   ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8_BASE64   (only for TestFlight upload)
+# Variables: IOS_SIGN=true, optionally IOS_TESTFLIGHT=true
