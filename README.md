@@ -49,20 +49,7 @@ Telegram channel: [@MardinVPN_Official](https://t.me/MardinVPN_Official)
 
 ## راه‌اندازی با سرورهای خودتان
 
-Mardin به سرورهای خارجی خودتان وصل می‌شود. یک فایل متنی با این قالب
-روی هاست خودتان بگذارید:
-
-```
-# 🇩🇪 آلمان | Germany
-vless://...
-# 🇳🇱 هلند | Netherlands
-trojan://...
-```
-
-بعد آدرس فایل را به‌جای `https://example.com/config.txt` در کد قرار دهید
-(اندروید: `ConfigSource.kt`، ویندوز: `main.go`، آیفون: `AppConstants.swift`).
-پروتکل‌های پشتیبانی‌شده: Hysteria2، VLESS، Trojan، Shadowsocks و VMess
-با هسته sing-box.
+Mardin به سرورهای خارجی خودتان وصل می‌شود.
 
 ## ساختار پروژه
 
