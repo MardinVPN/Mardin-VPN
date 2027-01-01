@@ -169,9 +169,6 @@ func tlsObj(q url.Values, host string) map[string]any {
 		sni = host
 	}
 	t := map[string]any{"enabled": true, "server_name": sni}
-	if q.Get("allowInsecure") == "1" || q.Get("insecure") == "1" {
-		t["insecure"] = true
-	}
 	if fp := q.Get("fp"); fp != "" {
 		t["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 	}
@@ -236,6 +233,11 @@ func outbound(s Server, tag string) (map[string]any, error) {
 		return nil, err
 	}
 	q := u.Query()
+	if q.Get("allowInsecure") == "1" || q.Get("insecure") == "1" {
+		// Rejected outright, never silently honored or downgraded to
+		// plaintext: TLS certificate verification always stays on.
+		return nil, fmt.Errorf("insecure TLS config rejected")
+	}
 	user := ""
 	if u.User != nil {
 		user = u.User.Username()
@@ -375,8 +377,13 @@ func outbound(s Server, tag string) (map[string]any, error) {
 	return out, nil
 }
 
-// buildSingBoxConfig: TUN inbound (Windows, needs admin + wintun.dll next to sing-box.exe)
-func buildSingBoxConfig(servers []Server) ([]byte, error) {
+// buildSingBoxConfig: TUN inbound (Windows, needs admin + wintun.dll next to sing-box.exe).
+// Network notes (see PRIVACY.md): DNS uses Cloudflare DoH (1.1.1.1)
+// through the tunnel, the core urltests generate_204 through the tunnel
+// to pick a live server, and clash_api listens on 127.0.0.1 only for
+// live speed counters. A share link with allowInsecure=1/insecure=1
+// is rejected; TLS verification is never disabled silently.
+func buildSingBoxConfig(servers []Server, clashSecret string) ([]byte, error) {
 	var outbounds []any
 	var tags []string
 	for i, s := range servers {
@@ -426,7 +433,7 @@ func buildSingBoxConfig(servers []Server) ([]byte, error) {
 		},
 		"experimental": map[string]any{
 			"cache_file": map[string]any{"enabled": true},
-			"clash_api":  map[string]any{"external_controller": "127.0.0.1:19090"},
+			"clash_api":  map[string]any{"external_controller": "127.0.0.1:19090", "secret": clashSecret},
 		},
 	}
 	return json.MarshalIndent(cfg, "", "  ")

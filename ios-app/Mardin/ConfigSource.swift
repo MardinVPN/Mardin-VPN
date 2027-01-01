@@ -59,8 +59,11 @@ enum ConfigSource {
         for line in text.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            if trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://") {
-                return URL(string: trimmed)
+            // Only https://t.me/<channel>: a compromised list host
+            // cannot point the channel button anywhere else.
+            if let url = URL(string: trimmed), url.scheme == "https",
+               url.host == "t.me" || url.host == "telegram.me" {
+                return url
             }
             return nil
         }
@@ -76,7 +79,8 @@ enum ConfigSource {
         request.setValue("Mardin-iOS/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              data.count <= 1_000_000 else { return nil }
         return String(data: data, encoding: .utf8)
     }
 

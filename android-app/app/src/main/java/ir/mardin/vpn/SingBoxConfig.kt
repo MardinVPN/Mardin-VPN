@@ -6,7 +6,16 @@ import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
 
-/** Builds a sing-box JSON config from share links. */
+/**
+ * Builds a sing-box JSON config from share links.
+ * Network notes (see PRIVACY.md): when several servers exist, the core
+ * urltests https://www.gstatic.com/generate_204 through the tunnel to
+ * pick a live/fast one, and DNS goes to Cloudflare DoH (1.1.1.1) with
+ * detour through the tunnel. A share link that explicitly contains
+ * A share link with allowInsecure=1/insecure=1 is REJECTED: TLS
+ * certificate verification is never disabled silently. Use a server
+ * with a valid certificate (or Reality) instead.
+ */
 object SingBoxConfig {
 
     fun build(servers: List<ServerEntry>): String? {
@@ -90,7 +99,7 @@ object SingBoxConfig {
         if (security == "none") return null
         val tls = JSONObject().put("enabled", true)
             .put("server_name", q["sni"] ?: q["peer"] ?: defaultSni)
-        if (q["allowInsecure"] == "1" || q["insecure"] == "1") tls.put("insecure", true)
+        require(q["allowInsecure"] != "1" && q["insecure"] != "1") { "insecure TLS config rejected" }
         q["fp"]?.let {
             tls.put("utls", JSONObject().put("enabled", true).put("fingerprint", it))
         }

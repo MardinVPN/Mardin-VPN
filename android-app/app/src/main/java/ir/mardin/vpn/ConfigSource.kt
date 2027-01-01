@@ -37,6 +37,8 @@ data class ConfigBundle(val owner: List<CountryGroup>, val ai: List<CountryGroup
 }
 
 object ConfigSource {
+    // Placeholder addresses in the public code: they do not connect.
+    // Point these at your own HTTPS-hosted files (see PRIVACY.md).
     const val CONFIG_URL =
         "https://example.com/config.txt"
     // Fallback mirror: the primary host is unreachable on some networks.
@@ -64,10 +66,20 @@ object ConfigSource {
         return cached?.let { parseAboutUrl(it) } ?: DEFAULT_CHANNEL_URL
     }
 
+    // Only an https://t.me/<channel> link is accepted from the remote
+    // file: a compromised list host cannot point the channel button at
+    // an arbitrary site or scheme.
     fun parseAboutUrl(text: String): String? = text.lines()
         .map { it.trim() }
         .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-        ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        ?.takeIf { candidate ->
+            runCatching {
+                val uri = URI(candidate)
+                uri.scheme == "https" && uri.host?.lowercase() in setOf("t.me", "telegram.me") &&
+                    uri.userInfo == null && uri.port == -1 &&
+                    uri.path.orEmpty().matches(Regex("/[A-Za-z0-9_+./-]{1,128}"))
+            }.getOrDefault(false)
+        }
 
     private fun cacheFile(context: Context, name: String) = File(context.filesDir, name)
 
@@ -146,7 +158,20 @@ object ConfigSource {
         conn.setRequestProperty("User-Agent", "Mardin/0.3")
         conn.setRequestProperty("Cache-Control", "no-cache, no-store")
         conn.setRequestProperty("Pragma", "no-cache")
-        return conn.inputStream.bufferedReader().use { it.readText() }
+        conn.instanceFollowRedirects = false
+        if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+        // Bounded read: a hostile/broken host cannot exhaust memory.
+        val out = java.io.ByteArrayOutputStream()
+        conn.inputStream.use { input ->
+            val buf = ByteArray(8192)
+            while (true) {
+                val n = input.read(buf); if (n < 0) break
+                out.write(buf, 0, n)
+                if (out.size() > 1_000_000) error("config file too large")
+            }
+        }
+        val bytes = out.toByteArray()
+        return bytes.toString(Charsets.UTF_8)
     }
 
     fun parse(text: String): List<CountryGroup> {

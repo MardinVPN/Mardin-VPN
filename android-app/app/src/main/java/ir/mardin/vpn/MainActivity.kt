@@ -1274,33 +1274,34 @@ private fun SettingsTab(pal: Palette, s: Strings, lang: Lang, themePref: String,
  * Non-Telegram URLs open normally.
  */
 fun openTelegramOrUrl(context: android.content.Context, rawUrl: String) {
+    // Allowlist only: https://t.me/<channel> (or telegram.me). Anything
+    // else is ignored, so a remote file can never make the app open an
+    // arbitrary site, file, or app scheme.
     val url = rawUrl.trim()
+    val uri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return
+    val host = uri.host?.lowercase()?.removePrefix("www.")
+    if (uri.scheme != "https" || (host != "t.me" && host != "telegram.me")) return
     fun tryStart(intent: Intent): Boolean = runCatching {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent); true
     }.getOrDefault(false)
-    fun openHttps(): Boolean = tryStart(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-    val uri = runCatching { android.net.Uri.parse(url) }.getOrNull()
-    val host = uri?.host?.lowercase()?.removePrefix("www.")
-    if (uri == null || (host != "t.me" && host != "telegram.me" && uri.scheme != "tg")) {
-        openHttps(); return
-    }
+    fun openHttps(): Boolean = tryStart(Intent(Intent.ACTION_VIEW, uri))
     val segment = uri.pathSegments.firstOrNull()?.trim().orEmpty()
+    val safe = Regex("[A-Za-z0-9_+.-]{1,128}")
     val tgUri = when {
-        uri.scheme == "tg" -> url
-        segment.startsWith("+") && segment.length > 1 ->
-            "tg://join?invite=${segment.drop(1)}"
-        segment == "joinchat" && uri.pathSegments.size > 1 ->
-            "tg://join?invite=${uri.pathSegments[1]}"
-        segment.isNotBlank() -> "tg://resolve?domain=${segment.removePrefix("@")}"
-        else -> null // placeholder https://t.me/ : just open the app
+        segment.startsWith("+") && segment.drop(1).matches(safe) ->
+            "tg://join?invite=" + android.net.Uri.encode(segment.drop(1))
+        segment == "joinchat" && uri.pathSegments.size > 1 &&
+            uri.pathSegments[1].matches(safe) ->
+            "tg://join?invite=" + android.net.Uri.encode(uri.pathSegments[1])
+        segment.removePrefix("@").matches(safe) && segment.isNotBlank() ->
+            "tg://resolve?domain=" + android.net.Uri.encode(segment.removePrefix("@"))
+        else -> null
     }
     if (tgUri == null) {
         val launch = context.packageManager
             .getLaunchIntentForPackage("org.telegram.messenger")
         if (launch != null && tryStart(launch)) return
-        if (tryStart(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("tg://"))
-                .setPackage("org.telegram.messenger"))) return
         openHttps(); return
     }
     if (tryStart(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(tgUri))

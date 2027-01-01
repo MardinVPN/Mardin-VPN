@@ -7,7 +7,8 @@ enum AppConstants {
     static let tunnelBundleID = "ir.mardin.vpn.PacketTunnel"
     static let appGroupID = "group.ir.mardin.vpn"
 
-    /// Replace these placeholders with the address of your own server list.
+    /// Placeholder addresses in the public code: they do not connect.
+    /// Replace them with the address of your own server list (PRIVACY.md).
     static let configURL = "https://example.com/config.txt"
     static let configMirrorURL = "https://example.com/config.txt"
     static let aboutURL = "https://example.com/about.txt"

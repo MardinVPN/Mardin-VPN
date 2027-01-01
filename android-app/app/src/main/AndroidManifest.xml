@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ir.mardin.vpn">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <!-- Permissions, and why a VPN needs each one (see PRIVACY.md):
+         INTERNET / ACCESS_NETWORK_STATE / CHANGE_NETWORK_STATE /
+         ACCESS_WIFI_STATE: connect to the chosen server and follow
+         network changes (Wi-Fi <-> mobile data) for the core.
+         FOREGROUND_SERVICE(_SYSTEM_EXEMPTED) + POST_NOTIFICATIONS:
+         keep the tunnel alive in the background with a visible
+         connection notification. No QUERY_ALL_PACKAGES: the <queries>
+         block below only exposes launcher apps for the per-app routing
+         picker; the list never leaves the phone. No camera, microphone,
+         contacts, SMS or location. Cleartext is off and backups are
+         disabled below, so cached server links are not backed up. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
@@ -8,10 +19,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
     <permission android:name="ir.mardin.vpn.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
     <uses-permission android:name="ir.mardin.vpn.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
-    <application android:name=".CrashApp" android:label="Mardin" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false" android:extractNativeLibs="true" android:appComponentFactory="androidx.core.app.CoreComponentFactory">
+    <application android:name=".CrashApp" android:label="Mardin" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/network_security_config" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:extractNativeLibs="true" android:appComponentFactory="androidx.core.app.CoreComponentFactory">
         <activity android:name=".LauncherActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>

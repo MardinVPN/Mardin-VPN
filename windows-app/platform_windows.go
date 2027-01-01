@@ -17,6 +17,10 @@ func hideWindow(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 }
 
+// isAdmin probes elevation with the built-in Windows "net session"
+// command. Administrator rights are needed to create the TUN adapter
+// and VPN routes; Windows itself asks the user for consent (runas in
+// relaunchElevated below) and the app never elevates silently.
 func isAdmin() bool {
 	cmd := exec.Command("net", "session")
 	hideWindow(cmd)

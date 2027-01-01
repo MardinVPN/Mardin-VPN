@@ -1,6 +1,11 @@
 import Foundation
 
 /// Builds a sing-box JSON config from share links.
+/// Network notes (see PRIVACY.md): DNS uses Cloudflare DoH (1.1.1.1)
+/// through the tunnel, the core urltests generate_204 through the
+/// tunnel, and clash_api listens on 127.0.0.1 only for live speed.
+/// A share link with allowInsecure=1/insecure=1 is rejected; TLS
+/// verification for that server only.
 /// Direct port of Android SingBoxConfig.kt (same protocols/transports),
 /// with iOS TUN settings: the PacketTunnel extension applies the actual
 /// NEPacketTunnelNetworkSettings from libbox's TunOptions in openTun.
@@ -85,7 +90,6 @@ enum SingBoxConfig {
             "enabled": true,
             "server_name": q["sni"] ?? q["peer"] ?? host,
         ]
-        if q["allowInsecure"] == "1" || q["insecure"] == "1" { tls["insecure"] = true }
         if let fp = q["fp"] {
             tls["utls"] = ["enabled": true, "fingerprint": fp]
         }
@@ -135,6 +139,8 @@ enum SingBoxConfig {
     private static func outbound(_ server: ServerEntry, tag: String) -> [String: Any]? {
         guard let components = URLComponents(string: server.raw) else { return nil }
         let q = query(components)
+        // Rejected outright: TLS verification is never disabled.
+        if q["allowInsecure"] == "1" || q["insecure"] == "1" { return nil }
         var out: [String: Any] = [
             "tag": tag, "server": server.host, "server_port": server.port,
         ]

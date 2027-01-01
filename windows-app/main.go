@@ -2,6 +2,9 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +20,8 @@ import (
 	"time"
 )
 
+// Placeholder addresses in the public code: they do not connect.
+// Point these at your own HTTPS-hosted files (see PRIVACY.md).
 const configURL = "https://example.com/config.txt"
 const configMirror = "https://example.com/config.txt"
 const aboutURL = "https://example.com/about.txt"
@@ -26,14 +31,16 @@ const aboutMirror = "https://example.com/about.txt"
 const defaultChannelURL = "https://t.me/MardinVPN_Official"
 
 // parseAboutURL returns the first non-comment line of config/about.txt
-// when it is an http(s) URL, mirroring the Android app.
+// only when it is an https://t.me/<channel> link, so a compromised
+// list host cannot point the channel button anywhere else.
 func parseAboutURL(text string) string {
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if strings.HasPrefix(line, "https://") || strings.HasPrefix(line, "http://") {
+		if u, err := neturl.Parse(line); err == nil && u.Scheme == "https" &&
+			(u.Host == "t.me" || u.Host == "telegram.me") && u.User == nil {
 			return line
 		}
 		return ""
@@ -78,6 +85,7 @@ type state struct {
 	cmd         *exec.Cmd
 	logTail     []string
 	trafficStop chan struct{}
+	clashSecret string
 }
 
 var st = &state{countryIdx: -1, pingMs: -1}
@@ -103,9 +111,9 @@ func fetchCountries() error {
 			lastErr = err
 			continue
 		}
-		b, err := io.ReadAll(resp.Body)
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 1_000_001))
 		resp.Body.Close()
-		if err == nil && resp.StatusCode == 200 {
+		if err == nil && resp.StatusCode == 200 && len(b) <= 1_000_000 {
 			body = b
 			break
 		}
@@ -149,19 +157,30 @@ func connect(idx int) error {
 	if country.Premium {
 		return fmt.Errorf("premium")
 	}
-	cfg, err := buildSingBoxConfig(country.Servers)
+	secretBytes := make([]byte, 16)
+	if _, err := rand.Read(secretBytes); err != nil {
+		return err
+	}
+	clashSecret := hex.EncodeToString(secretBytes)
+	cfg, err := buildSingBoxConfig(country.Servers, clashSecret)
 	if err != nil {
 		return err
 	}
 	dir := filepath.Join(os.TempDir(), "Mardin")
-	os.MkdirAll(dir, 0o755)
+	os.MkdirAll(dir, 0o700)
 	cfgPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(cfgPath, cfg, 0o600); err != nil {
 		return err
 	}
+	// The VPN core is the open-source sing-box binary shipped next to
+	// Mardin.exe (see THIRD_PARTY_NOTICES.md); the app starts it with
+	// the generated config file above
+	// (written 0600 in the temp folder).
+	// Only the core shipped next to Mardin.exe: never a PATH lookup,
+	// so a planted sing-box.exe elsewhere cannot be executed instead.
 	core := filepath.Join(exeDir(), "sing-box.exe")
 	if _, err := os.Stat(core); err != nil {
-		core = "sing-box.exe"
+		return fmt.Errorf("sing-box.exe not found next to Mardin.exe")
 	}
 	cmd := exec.Command(core, "run", "-c", cfgPath)
 	hideWindow(cmd)
@@ -205,6 +224,7 @@ func connect(idx int) error {
 	}
 	st.mu.Lock()
 	st.connected = true
+	st.clashSecret = clashSecret
 	st.countryIdx = idx
 	st.since = time.Now()
 	st.up, st.down, st.totalUp, st.totalDown = 0, 0, 0, 0
@@ -257,7 +277,14 @@ func trafficLoop(stop chan struct{}) {
 		default:
 		}
 		client := &http.Client{Timeout: 0}
-		resp, err := client.Get("http://127.0.0.1:19090/traffic")
+		// Live up/down counters from the local core (127.0.0.1 only,
+		// random per-session secret: other local apps cannot read or
+		// control the core API).
+		req, _ := http.NewRequest("GET", "http://127.0.0.1:19090/traffic", nil)
+		st.mu.Lock()
+		req.Header.Set("Authorization", "Bearer "+st.clashSecret)
+		st.mu.Unlock()
+		resp, err := client.Do(req)
 		if err != nil {
 			select {
 			case <-stop:
@@ -290,6 +317,42 @@ func trafficLoop(stop chan struct{}) {
 	}
 }
 
+// localAPIToken is a random per-run secret injected only into the
+// embedded UI page. Binding to 127.0.0.1 alone is not authentication:
+// any local app or website could otherwise POST to /api/connect.
+// Every /api/ call must present this token, a loopback Host, and a
+// same-origin Origin when the browser sends one (anti-CSRF/rebinding).
+var localAPIToken string
+
+func guard(method string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil || (host != "127.0.0.1" && host != "::1") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method != method {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			got := r.Header.Get("X-Mardin-Token")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(localAPIToken)) != 1 {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+			}
+		}
+		next(w, r)
+	}
+}
+
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(v)
@@ -303,20 +366,26 @@ func main() {
 		// continue anyway; TUN will fail with a clear log if not elevated
 	}
 	go fetchCountries()
+	tokenBytes := make([]byte, 32)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	localAPIToken = hex.EncodeToString(tokenBytes)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		io.WriteString(w, indexHTML)
-	})
-	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strings.Replace(indexHTML, "__MARDIN_TOKEN__", localAPIToken, 1))
+	}))
+	mux.HandleFunc("/icon.png", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Cache-Control", "max-age=86400")
 		w.Write(iconPNG)
-	})
-	mux.HandleFunc("/api/channel", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/channel", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"url": fetchChannelURL()})
-	})
-	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/state", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		secs := 0
@@ -329,16 +398,16 @@ func main() {
 			"up": st.up, "down": st.down, "totalUp": st.totalUp, "totalDown": st.totalDown,
 			"pingMs": st.pingMs, "admin": isAdmin(),
 		})
-	})
-	mux.HandleFunc("/api/refresh", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/refresh", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		err := fetchCountries()
 		if err != nil {
 			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, map[string]any{"ok": true})
-	})
-	mux.HandleFunc("/api/connect", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/connect", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Index int `json:"index"`
 		}
@@ -348,12 +417,12 @@ func main() {
 			return
 		}
 		writeJSON(w, map[string]any{"ok": true})
-	})
-	mux.HandleFunc("/api/disconnect", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/disconnect", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		disconnect()
 		writeJSON(w, map[string]any{"ok": true})
-	})
-	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/ping", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		st.mu.Lock()
 		countries := st.countries
 		st.mu.Unlock()
@@ -372,30 +441,32 @@ func main() {
 		}
 		wg.Wait()
 		writeJSON(w, map[string]any{"pings": pings})
-	})
+	}))
 	// Open an external link (Telegram channel) in the default browser/app.
 	// window.open is unreliable inside WebView2, so the UI asks us instead.
-	mux.HandleFunc("/api/open-url", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/open-url", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			URL string `json:"url"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
 		u, err := neturl.Parse(req.URL)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		if err != nil || u.Scheme != "https" || u.Host == "" {
 			writeJSON(w, map[string]any{"ok": false, "error": "bad url"})
 			return
 		}
 		openExternal(u.String())
 		writeJSON(w, map[string]any{"ok": true})
-	})
-	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/quit", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true})
 		go func() {
 			disconnect()
 			time.Sleep(300 * time.Millisecond)
 			os.Exit(0)
 		}()
-	})
+	}))
+	// Local UI server: bound to 127.0.0.1 only (this machine), shown in
+	// the native WebView2 window; it is not reachable from the network.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		fmt.Println(err)
